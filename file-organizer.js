@@ -54,30 +54,46 @@ function printScanResults(stats) {
   }
 }
 
+function attachProgress(emitter) {
+  let lastPrinted = 0;
+  emitter.on("progress", ({ phase, current, total }) => {
+    const interval = Math.max(1, Math.ceil(total / 20));
+    if (
+      !process.stdout.isTTY &&
+      current !== 0 &&
+      current !== total &&
+      current - lastPrinted < interval
+    ) {
+      return;
+    }
+
+    const width = 24;
+    const ratio = total === 0 ? 1 : Math.min(current / total, 1);
+    const filled = Math.round(ratio * width);
+    const percent = Math.floor(ratio * 100);
+    const line = `${phase.padEnd(18)} [${"=".repeat(filled)}${" ".repeat(width - filled)}] ${current}/${total} (${percent}%)`;
+    process.stdout.write(`\r${line}`);
+    if (current === total) process.stdout.write("\n");
+    lastPrinted = current;
+  });
+}
+
 async function runScan(directory) {
   const scanner = new Scanner();
-  let processed = 0;
+  attachProgress(scanner);
   scanner.on("scan-start", ({ directory: target }) =>
     console.log(`Scanning: ${target}`),
   );
-  scanner.on("file-found", () => {
-    processed++;
-  });
   const stats = await scanner.scan(directory);
-  console.log(`Processed ${processed} files.`);
   printScanResults(stats);
 }
 
 async function runDuplicates(directory) {
   const finder = new DuplicateFinder();
+  attachProgress(finder);
   finder.on("duplicates-start", ({ directory: target }) =>
     console.log(`Checking for duplicates: ${target}`),
   );
-  finder.on("file-processed", ({ processed, total }) => {
-    if (processed === total || processed % 25 === 0) {
-      console.log(`Processed ${processed}/${total} files.`);
-    }
-  });
   const { duplicateGroups, wastedSize } =
     await finder.findDuplicates(directory);
 
@@ -96,13 +112,9 @@ async function runDuplicates(directory) {
 
 async function runOrganize(source, output) {
   const organizer = new Organizer();
+  attachProgress(organizer);
   organizer.on("organize-start", ({ source: from, output: to }) => {
     console.log(`Organizing ${from} into ${to}`);
-  });
-  organizer.on("copy-complete", ({ processed, total }) => {
-    if (processed === total || processed % 25 === 0) {
-      console.log(`Copied ${processed}/${total} files.`);
-    }
   });
   const result = await organizer.organize(source, output);
   console.log("\nOrganization complete:");
@@ -116,6 +128,7 @@ async function runOrganize(source, output) {
 
 async function runCleanup(directory, olderThan, confirm) {
   const cleanup = new Cleanup();
+  attachProgress(cleanup);
   cleanup.on("cleanup-start", ({ directory: target, olderThanDays }) => {
     console.log(`Cleanup: ${target}`);
     console.log(`Looking for files older than ${olderThanDays} days...`);
@@ -188,5 +201,11 @@ async function main() {
 main().catch((error) => {
   const targetPath = error.path ?? error.dest ?? path.resolve(process.argv[3] ?? ".");
   console.error(`Error: ${describeFileError(error, targetPath)}`);
+  if (error.cleanupError) {
+    const cleanupPath = error.cleanupError.path ?? error.dest ?? targetPath;
+    console.error(
+      `Cleanup error: ${describeFileError(error.cleanupError, cleanupPath)}`,
+    );
+  }
   process.exitCode = 1;
 });
